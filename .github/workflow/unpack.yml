@@ -1,0 +1,77 @@
+
+name: Import source archive
+
+on:
+  push:
+    paths:
+      - '**.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate ZIP archive
+        shell: bash
+        run: |
+          ZIP=$(git ls-files '*.zip' | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "No ZIP archive found."
+            exit 1
+          fi
+
+          echo "ZIP_FILE=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Extract source code
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          import zipfile
+          from pathlib import Path
+
+          destination = Path("source").resolve()
+
+          with zipfile.ZipFile(os.environ["ZIP_FILE"]) as archive:
+              for entry in archive.infolist():
+                  target = (destination / entry.filename).resolve()
+                  if not target.is_relative_to(destination):
+                      raise ValueError(f"Unsafe archive path: {entry.filename}")
+
+              if destination.exists():
+                  shutil.rmtree(destination)
+
+              destination.mkdir(parents=True)
+              archive.extractall(destination)
+
+          print("Extraction completed successfully.")
+          PY
+
+      - name: Commit extracted source
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A -- source/
+
+          if git diff --cached --quiet; then
+            echo "No source changes detected."
+            exit 0
+          fi
+
+          git commit -m "ci: import source archive"
+          git push
